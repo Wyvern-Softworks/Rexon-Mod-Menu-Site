@@ -1,102 +1,173 @@
-const githubRepository = "https://github.com/Wyvern-Softworks/Rexon-Mod-Menu";
-
 const byId = (id) => document.getElementById(id);
+const header = document.querySelector(".site-header");
+const toggle = document.querySelector(".nav-toggle");
+const links = [...document.querySelectorAll("#navigation a")];
+const sections = links.map((link) => document.querySelector(link.hash));
 
-function getRepositoryPath(input) {
-  const path = input.trim().replace(/^https:\/\/github\.com\//i, "").replace(/\/$/, "").replace(/\.git$/i, "");
-  const repository = path.split("/")[1];
-  if (!/^[\w-]+\/[\w.-]+$/.test(path) || repository === "." || repository === "..") return null;
-  return path;
+toggle.hidden = false;
+toggle.addEventListener("click", () => {
+  toggle.ariaExpanded = toggle.ariaExpanded === "false" ? "true" : "false";
+});
+document.addEventListener("click", (event) => {
+  if (!toggle.contains(event.target)) toggle.ariaExpanded = "false";
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && toggle.ariaExpanded === "true") {
+    toggle.ariaExpanded = "false";
+    toggle.focus();
+  }
+});
+header.addEventListener("focusout", (event) => {
+  if (!header.contains(event.relatedTarget)) toggle.ariaExpanded = "false";
+});
+
+function updateNavigation() {
+  header.classList.toggle("scrolled", window.scrollY > 8);
+  const atBottom = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
+  const top = header.offsetHeight;
+  let active = sections.findLastIndex((section) => section.getBoundingClientRect().top <= top + 48);
+  if (atBottom) {
+    // On tall screens the last two anchors can have the same scroll position.
+    const target = sections.findIndex((section) => `#${section.id}` === location.hash);
+    active = target >= 0 && sections[target].getBoundingClientRect().top >= top ? target : links.length - 1;
+  }
+  const current = document.querySelector("#navigation [aria-current]");
+  if (current === links[active]) return;
+  current?.removeAttribute("aria-current");
+  links[active]?.setAttribute("aria-current", "location");
+}
+window.addEventListener("scroll", updateNavigation, { passive: true });
+window.addEventListener("resize", updateNavigation);
+window.addEventListener("hashchange", updateNavigation);
+updateNavigation();
+
+// Each thumbnail still links to the original image without dialog support.
+const viewer = byId("viewer");
+const thumbnails = [...document.querySelectorAll(".gallery a")];
+let current = 0;
+
+function showImage(index) {
+  current = (index + thumbnails.length) % thumbnails.length;
+  const item = thumbnails[current];
+  const preview = item.querySelector("img");
+  const image = byId("full-image");
+  image.style.backgroundImage = `url("${preview.src}")`;
+  image.alt = preview.alt;
+  image.src = item.href;
+  byId("original").href = item.href;
+  byId("caption").textContent = item.dataset.caption;
+  byId("counter").textContent = `${current + 1} / ${thumbnails.length}`;
+  if (!viewer.open) viewer.showModal();
 }
 
-async function githubApi(url) {
-  const response = await fetch(url, { headers: { Accept: "application/vnd.github+json" } });
-  if (response.status === 404) return null;
-  if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
-  return response.json();
+if (viewer.showModal) {
+  byId("view-gallery").hidden = false;
+  byId("view-gallery").addEventListener("click", () => showImage(0));
+  thumbnails.forEach((item, index) => {
+    item.setAttribute("aria-haspopup", "dialog");
+    item.addEventListener("click", (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      showImage(index);
+    });
+  });
+  byId("previous").addEventListener("click", () => showImage(current - 1));
+  byId("next").addEventListener("click", () => showImage(current + 1));
+  byId("close-viewer").addEventListener("click", () => viewer.close());
+  viewer.addEventListener("click", (event) => {
+    if (event.target === viewer) viewer.close();
+  });
+  viewer.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowLeft") showImage(current - 1);
+    if (event.key === "ArrowRight") showImage(current + 1);
+  });
+  let start;
+  viewer.addEventListener("touchstart", (event) => {
+    start = event.touches.length === 1 ? event.touches[0] : null;
+  }, { passive: true });
+  viewer.addEventListener("touchend", (event) => {
+    if (!start) return;
+    const dx = event.changedTouches[0].clientX - start.clientX;
+    const dy = event.changedTouches[0].clientY - start.clientY;
+    if (Math.abs(dx) > Math.max(50, Math.abs(dy))) showImage(current + (dx > 0 ? -1 : 1));
+  });
 }
 
-function showRepositoryDetail(detail, value) {
-  if (value == null || value === "") return;
-  const field = byId(`repository-${detail}`);
-  field.textContent = typeof value === "number" ? value.toLocaleString() : value;
-  field.parentElement.hidden = false;
-  field.closest("dl").hidden = false;
+// Keep the permanent GitHub links usable even when the API is rate-limited.
+const repository = new URL(byId("repository-link").href);
+async function githubApi(path = "") {
+  try {
+    const response = await fetch(`https://api.github.com/repos${repository.pathname}${path}`, {
+      headers: { Accept: "application/vnd.github+json" },
+    });
+    if (response.status === 404) return null;
+    if (response.ok) return await response.json();
+  } catch {
+    // Network failures leave the static project details in place.
+    return undefined;
+  }
 }
 
 function formatDate(timestamp) {
   if (!timestamp) return "";
   const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString(undefined, { dateStyle: "long", timeZone: "UTC" });
+  return date.toLocaleDateString(undefined, { dateStyle: "medium", timeZone: "UTC" });
 }
 
-async function loadRepository(apiUrl) {
+function showDetail(id, value) {
+  if (value == null || value === "") return;
+  const field = byId(id);
+  field.textContent = value.toLocaleString();
+  field.parentElement.hidden = false;
+  field.closest("dl").hidden = false;
+}
+
+async function loadRepository() {
   const status = byId("source-status");
-  try {
-    const repository = await githubApi(apiUrl);
-    if (!repository) {
-      status.textContent = "This repository could not be found or isn’t public.";
-      return;
-    }
-
-    byId("repository-name").textContent = repository.full_name;
-    if (repository.description) {
-      byId("repository-description").textContent = repository.description;
-      byId("repository-description").hidden = false;
-    }
-    showRepositoryDetail("stars", repository.stargazers_count);
-    showRepositoryDetail("forks", repository.forks_count);
-    showRepositoryDetail("open", repository.open_issues_count);
-    showRepositoryDetail("language", repository.language);
-    showRepositoryDetail("license", repository.license?.name);
-    showRepositoryDetail("branch", repository.default_branch);
-    showRepositoryDetail("pushed", formatDate(repository.pushed_at));
-    status.hidden = true;
-  } catch {
-    status.textContent = "GitHub stats are temporarily unavailable. You can still view the repository.";
+  const repo = await githubApi();
+  if (!repo) {
+    if (repo === null) status.textContent = "The repository isn’t currently public.";
+    return;
   }
+  showDetail("stars", repo.stargazers_count);
+  showDetail("forks", repo.forks_count);
+  showDetail("issues", repo.open_issues_count);
+  showDetail("language", repo.language);
+  showDetail("license", repo.license?.name);
+  showDetail("branch", repo.default_branch);
+  showDetail("pushed", formatDate(repo.pushed_at));
+  status.hidden = true;
 }
 
-async function loadLatestRelease(apiUrl, repositoryUrl) {
+async function loadLatestRelease() {
   const status = byId("release-status");
-  try {
-    const release = await githubApi(`${apiUrl}/releases/latest`);
-    if (!release) {
-      status.textContent = "No stable release is listed. See All Releases for any prereleases or updates.";
-      return;
-    }
-
-    byId("release-title").textContent = release.name || release.tag_name;
-    const date = formatDate(release.published_at);
-    status.textContent = [release.tag_name, date && `Published ${date}`].filter(Boolean).join(" · ");
-
-    if (release.assets?.length) {
-      const downloads = release.assets.reduce((total, asset) => total + asset.download_count, 0);
-      byId("release-downloads").textContent = `Release asset downloads: ${downloads.toLocaleString()}`;
-      byId("release-downloads").hidden = false;
-    }
-
-    const latestLink = byId("latest-release-link");
-    latestLink.href = `${repositoryUrl}/releases/tag/${encodeURIComponent(release.tag_name)}`;
-    latestLink.hidden = false;
-  } catch {
-    status.textContent = "Couldn’t load the latest release. You can still see all releases on GitHub.";
+  const title = byId("latest-release-link");
+  const download = byId("download-link");
+  const release = await githubApi("/releases/latest");
+  if (release === undefined) return;
+  if (release === null) {
+    title.href = `${repository.href}/releases`;
+    status.textContent = "No stable release is listed. Check all releases for updates.";
+    download.hidden = true;
+    return;
   }
+  const tag = encodeURIComponent(release.tag_name);
+  title.textContent = release.name || release.tag_name;
+  title.href = `${repository.href}/releases/tag/${tag}`;
+  download.href = title.href;
+  const info = ["Latest release", formatDate(release.published_at)];
+  if (release.assets?.length) {
+    const count = release.assets.reduce((total, asset) => total + asset.download_count, 0);
+    info.push(`${count.toLocaleString()}\u00a0downloads`);
+    const zip = release.assets.find((asset) => asset.name === "compiled.zip");
+    if (zip) {
+      download.href = `${repository.href}/releases/download/${tag}/${zip.name}`;
+      download.querySelector("span").textContent = `Download ZIP · ${(zip.size / 1e6).toFixed(1)} MB`;
+    }
+  }
+  status.textContent = info.filter(Boolean).join(" · ");
 }
 
-const path = getRepositoryPath(githubRepository);
-if (path) {
-  const repositoryUrl = `https://github.com/${path}`;
-  const apiUrl = `https://api.github.com/repos/${path}`;
-  byId("repository-link").href = repositoryUrl;
-  byId("repository").hidden = false;
-  byId("source-status").textContent = "Loading GitHub stats…";
-  byId("all-releases-link").href = `${repositoryUrl}/releases`;
-  byId("release-links").hidden = false;
-  byId("setup-note").hidden = false;
-  byId("release-status").textContent = "Checking GitHub for the latest release…";
-
-  loadRepository(apiUrl);
-  loadLatestRelease(apiUrl, repositoryUrl);
-}
+loadRepository();
+loadLatestRelease();
